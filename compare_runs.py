@@ -135,6 +135,11 @@ def selected_runs(only: str | None) -> list[dict]:
 _selected_runs = selected_runs
 
 
+def selected_runs_need_fa(runs: list[dict]) -> bool:
+    """True only when at least one selected run reads the Persian dataset."""
+    return any(run.get("dataset") == "fa" for run in runs)
+
+
 def summarize_run(report: dict, run_cfg: dict) -> dict:
     pc = report["per_category"]
     run_meta = report.get("run") or {}
@@ -833,6 +838,9 @@ def main() -> int:
 
     limit = args.limit if args.limit is not None else config.SAMPLE_LIMIT
     runs = selected_runs(args.only)
+    # Runs 4/5 read the Persian dataset; runs 1-3 read the English one.
+    # Deriving this from the selection keeps runs 1-3 free of FA gates.
+    needs_fa = selected_runs_need_fa(runs)
 
     fa_path = Path(args.dataset_path) if args.dataset_path else config.PERSIAN_DATASET_PATH
     fa_available = fa_path.exists()

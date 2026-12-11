@@ -290,6 +290,81 @@ def test_runs_4_and_5_both_enforce_mock_guard(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------
+# §3b — the FA gates follow the selected runs, not every run
+# --------------------------------------------------------------------------
+
+
+def test_selected_runs_need_fa_follows_the_selection():
+    import compare_runs as cr
+
+    assert cr.selected_runs_need_fa(cr.selected_runs("1,2,3")) is False
+    assert cr.selected_runs_need_fa(cr.selected_runs("1")) is False
+    assert cr.selected_runs_need_fa(cr.selected_runs("4,5")) is True
+    assert cr.selected_runs_need_fa(cr.selected_runs("4")) is True
+    assert cr.selected_runs_need_fa(cr.selected_runs("1,4")) is True
+    assert cr.selected_runs_need_fa(cr.selected_runs(None)) is True
+
+
+def _minimal_report() -> dict:
+    from facts import CATEGORY_KEYS
+
+    per = {
+        c: {"count": 1 if c == "B" else 0, "share": 0.0,
+            "multi_count": 0, "multi_share": 0.0, "mean_score": 0.5,
+            "median_score": 0.5, "std_score": 0.0,
+            "confident_share": 0.0, "global_mean_score": 0.5}
+        for c in CATEGORY_KEYS
+    }
+    return {
+        "n_samples": 2, "threshold": 0.35, "n_confident": 2,
+        "confident_rate": 1.0, "n_unlabeled_NONE": 0,
+        "per_category": per,
+        "global_mean_score_per_category": {c: 0.5 for c in CATEGORY_KEYS},
+        "ranking_weak_to_strong": list(CATEGORY_KEYS),
+        "weakest": list(CATEGORY_KEYS)[:2],
+        "strongest": list(CATEGORY_KEYS)[-2:],
+    }
+
+
+def test_english_only_selection_skips_persian_gates(tmp_path, monkeypatch):
+    """Runs 1-3 must not touch the Persian dataset or its safety gates."""
+    import compare_runs as cr
+
+    monkeypatch.setattr(config, "COMPARISON_DIR", tmp_path / "comparison")
+    missing_fa = tmp_path / "absent" / "mentalchat16k_fa.jsonl"
+
+    def _boom(*a, **kw):
+        raise AssertionError("Persian gates must not run for English-only runs")
+
+    monkeypatch.setattr(cr.dataset_guard, "assert_real_dataset", _boom)
+    monkeypatch.setattr(cr.translation_alignment, "verify_translation_alignment", _boom)
+    monkeypatch.setattr(cr, "run_pipeline", lambda **kw: _minimal_report())
+    monkeypatch.setattr("sys.argv", [
+        "compare_runs.py", "--only", "1", "--dataset-path", str(missing_fa),
+    ])
+    assert cr.main() == 0
+
+
+def test_selection_with_persian_run_still_enforces_gates(tmp_path, monkeypatch):
+    """Adding a Persian run to an English selection re-enables the gates."""
+    import compare_runs as cr
+
+    mock_file = tmp_path / "mentalchat16k_fa.mock_sample.jsonl"
+    mock_file.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(config, "COMPARISON_DIR", tmp_path / "comparison")
+    monkeypatch.setattr(config, "PERSIAN_DATASET_PATH", mock_file)
+
+    def _boom(*a, **kw):
+        raise AssertionError("must refuse before run_pipeline")
+
+    monkeypatch.setattr(cr, "run_pipeline", _boom)
+    monkeypatch.setattr("sys.argv", [
+        "compare_runs.py", "--only", "1,4", "--dataset-path", str(mock_file),
+    ])
+    assert cr.main() == 2  # mock-dataset guard refuses before any embedding
+
+
+# --------------------------------------------------------------------------
 # §4 — source-to-Persian alignment validation
 # --------------------------------------------------------------------------
 
