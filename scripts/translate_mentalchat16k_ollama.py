@@ -3,11 +3,23 @@
 """
 Translate MentalChat16K JSONL to Persian with a local Ollama model.
 Run this on the same computer where Ollama is running.
+
+The output follows the Persian dataset contract already used by the project
+(``translate_dataset.build_output_record`` / ``data_loader.load_samples_fa``):
+
+    {"idx": <original id>,
+     "instruction": <FA>, "input": <FA>, "output": <FA>, "text": <FA>,
+     "instruction_en": <EN>, "input_en": <EN>, "output_en": <EN>,
+     "text_en": <EN>,
+     "<other source key>_en": <original value>,
+     "status": "translated",
+     "model": <Ollama model id>}
 """
 import argparse
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -31,7 +43,15 @@ Rules:
 # entries then stop matching, so a different instruction never reuses them.
 PROMPT_VERSION = "1"
 
-TEXT_FIELDS = ("text", "instruction", "input", "output")
+# Contract shared with translate_dataset.py / data_loader.py.
+SOURCE_FIELDS = ("instruction", "input", "output")
+# ``text`` is translated too: the English export carries it, and the Persian
+# contract keeps the English copy under ``text_en``.
+TEXT_FIELDS = SOURCE_FIELDS + ("text",)
+# Recomputed by data_loader at load time; never treated as source content.
+DERIVED_META_KEYS = frozenset({"record_hash", "lang", "source"})
+STATUS_TRANSLATED = "translated"
+
 CACHE_TABLE = "translations"
 
 # Resume metadata is namespaced so a source record that already has its own
@@ -81,7 +101,7 @@ def open_cache(db_path):
 
 
 def _free_meta_key(row):
-    """Pick a metadata key the source row does not already use."""
+    """Pick a metadata key the output record does not already use."""
     name = META_KEY
     suffix = 1
     while name in row:
@@ -130,11 +150,7 @@ def record_id(row, line_no=None):
 
 
 def completed_ids(out_path):
-    """Read the ids already present in the output file.
-
-    A malformed, incomplete, or non-object line is skipped; it must not stop
-    the run.
-    """
+    """Read the ids already present in the output file."""
     done = set()
     if not out_path.exists():
         return done
@@ -153,6 +169,75 @@ def completed_ids(out_path):
             if rid is not None:
                 done.add(rid)
     return done
+
+
+def build_output_record(row, translations, model):
+    """Build one Persian record with the project's existing schema.
+
+    Mirrors ``translate_dataset.build_output_record``: Persian text under the
+    plain keys, English originals under ``*_en``, other source keys under
+    ``<key>_en``, plus ``status`` and ``model``.
+    """
+    out = {}
+    if row.get("idx") is not None:
+        out["idx"] = row["idx"]
+    for field in TEXT_FIELDS:
+        original = row.get(field)
+        out[field] = translations.get(field, "")
+        out[field + "_en"] = "" if original is None else original
+    for key, value in row.items():
+        if key == "idx" or key in TEXT_FIELDS or key in DERIVED_META_KEYS:
+            continue
+        if key == "status" or key == "model":
+            # Never let source data overwrite the contract fields.
+            out[key + "_en"] = value
+            continue
+        out[f"{key}_en"] = value
+    out["status"] = STATUS_TRANSLATED
+    out["model"] = model
+    return out
+
+
+def repair_output(out_path):
+    """Drop unreadable lines from the output, keeping a backup first.
+
+    A run killed mid-write can leave a truncated line and records missing from
+    the file. Valid records are kept, broken lines are removed, and the run
+    continues. Returns the number of removed lines (0 = nothing to repair).
+    """
+    if not out_path.exists() or not out_path.stat().st_size:
+        return 0
+    good: list[str] = []
+    broken = 0
+    with out_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                row = json.loads(stripped)
+            except Exception:
+                broken += 1
+                continue
+            if not isinstance(row, dict) or record_id(row) is None:
+                broken += 1
+                continue
+            good.append(json.dumps(row, ensure_ascii=False))
+    if not broken:
+        return 0
+
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    backup = out_path.with_name(f"{out_path.name}.corrupt-{stamp}.bak")
+    shutil.copy2(out_path, backup)
+    tmp = out_path.with_name(f"{out_path.name}.repair.tmp")
+    tmp.write_text(
+        "\n".join(good) + ("\n" if good else ""),
+        encoding="utf-8",
+    )
+    os.replace(tmp, out_path)
+    print(f"[repair] removed {broken} unreadable line(s); "
+          f"original kept at {backup}", file=sys.stderr)
+    return broken
 
 
 def translate(session, base_url, model, source, timeout, retries):
@@ -231,6 +316,7 @@ def main(argv=None):
     # SQLite cache avoids translating repeated strings again and supports resume.
     db_path = Path(str(out) + ".cache.sqlite3")
     out.parent.mkdir(parents=True, exist_ok=True)
+    repaired = repair_output(out)
     db = open_cache(db_path)
 
     session = requests.Session()
@@ -239,22 +325,14 @@ def main(argv=None):
     total = sum(1 for _ in src.open("r", encoding="utf-8"))
     target_total = min(total, args.limit) if args.limit else total
     print(f"Records: {total}; this run targets: {target_total}")
+    if repaired:
+        print(f"Repaired output: {repaired} broken line(s) removed")
     print(f"Model: {args.model} | Ollama: {args.url} | prompt v{PROMPT_VERSION}")
-    print("Fields translated: text, instruction, input, output")
-
-    # A run killed mid-write can leave a line without its newline. Start a new
-    # line, so the next record is not glued to the broken one.
-    needs_newline = False
-    if out.exists() and out.stat().st_size:
-        with out.open("rb") as prev:
-            prev.seek(-1, os.SEEK_END)
-            needs_newline = prev.read(1) != b"\n"
+    print("Fields translated: instruction, input, output, text")
 
     written = 0
     cache_hits = 0
     with src.open("r", encoding="utf-8") as fin, out.open("a", encoding="utf-8") as fout:
-        if needs_newline:
-            fout.write("\n")
         for line_no, line in enumerate(fin, start=1):
             if args.limit and line_no > args.limit:
                 break
@@ -265,13 +343,11 @@ def main(argv=None):
             if rid in done:
                 continue
 
-            translated = dict(row)
-            if row.get("idx") is None:
-                # Stable fallback id for resume, tied to the input line number.
-                attach_line_meta(translated, line_no)
+            translations = {}
             for field in TEXT_FIELDS:
                 value = row.get(field)
-                if not isinstance(value, str):
+                if not isinstance(value, str) or not value.strip():
+                    translations[field] = ""
                     continue
                 key = cache_key(value, args.model)
                 cached = db.execute(
@@ -279,7 +355,7 @@ def main(argv=None):
                 ).fetchone()
                 if cached:
                     cache_hits += 1
-                    translated[field] = cached[0]
+                    translations[field] = cached[0]
                 else:
                     print(f"  {rid}: translating {field} ({len(value)} chars)")
                     target = translate(session, args.url, args.model, value,
@@ -291,7 +367,12 @@ def main(argv=None):
                         (key, value, args.model, PROMPT_VERSION, target),
                     )
                     db.commit()
-                    translated[field] = target
+                    translations[field] = target
+
+            translated = build_output_record(row, translations, args.model)
+            if row.get("idx") is None:
+                # Stable fallback id for resume, tied to the input line number.
+                attach_line_meta(translated, line_no)
 
             fout.write(json.dumps(translated, ensure_ascii=False) + "\n")
             fout.flush()

@@ -341,28 +341,32 @@ py -3 -m pip install -r scripts/translation-requirements.txt
 py -3 scripts/translate_mentalchat16k_ollama.py --limit 100
 ```
 
-- Defaults match the rest of the project: `--input data/mentalchat16k_en_for_translation.jsonl`
-  (the export path of `export_for_translation.py`) and `--output data/mentalchat16k_fa.jsonl`.
-  Git already ignores `data/`.
-- `--limit N` translates only the first N records, for a short pilot
-  (`0` = all).
+- Defaults match the project: `--input data/mentalchat16k_en_for_translation.jsonl`
+  and `--output data/mentalchat16k_fa.jsonl`. Git ignores `data/`.
+- The output follows the existing Persian dataset schema (same as
+  `translate_dataset.py`): `instruction`, `input`, `output` and `text` hold the
+  Persian text; `instruction_en`, `input_en`, `output_en` and `text_en` keep the
+  English original; other source keys are kept as `<key>_en`; each record
+  carries `status: "translated"` and `model`. `data_loader.py` and
+  `translation_alignment.py` read the file unchanged.
+- `--limit N` translates only the first N records (`0` = all).
 - `--model` (default `translategemma:4b`) and `--url` (default
   `http://localhost:11434`) select the Ollama model and server.
 - The cache key covers the source text, the model and the prompt version, so a
   translation made by another model or an older prompt is never reused. An old
-  cache file is kept as `translations_legacy_v1` and a new cache starts.
-- The script appends to the output file and skips records already written, so a
-  run can stop and resume. Records without `idx` resume by input line. The line
-  number goes into a namespaced `__ollama_translator_meta__` object, so no
-  original field is changed; if the source already uses that name, a free name
-  such as `__ollama_translator_meta___2` is used instead.
+  cache file is kept as `translations_legacy_v1`.
+- The script appends and skips records already written, so a run can resume. If
+  the output holds a broken line, the script first copies the file to
+  `mentalchat16k_fa.jsonl.corrupt-<time>.bak`, removes the unreadable lines and
+  continues: affected records are translated again, complete records are not
+  repeated.
 - `--limit` accepts 0 or more; `--retries` and `--timeout` must be 1 or more.
 - **Coverage is partial.** A 4B model on a local machine is slower and weaker
   than a hosted model, and the run kept in this repository covers only part of
   the 16,005 records. Do not call the dataset fully translated until the output
   passes `translation_qa.py`.
-- Never commit the JSONL output or the `.cache.sqlite3` file: they contain
-  conversation text from the dataset. `.gitignore` blocks them.
+- Never commit the JSONL output, the `.cache.sqlite3` file or the `.bak` files:
+  they contain conversation text from the dataset. `.gitignore` blocks them.
 
 ## UI (recommended launcher)
 
