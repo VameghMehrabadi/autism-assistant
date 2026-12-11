@@ -303,6 +303,32 @@ python export_for_translation.py --limit 500
 # خروجی: data/mentalchat16k_fa.jsonl
 ```
 
+### ترجمه‌ی محلی با Ollama (بدون کلید API)
+
+`scripts/translate_mentalchat16k_ollama.py` فایل JSONL صادرشده را با مدلی که روی
+همان کامپیوتر اجرا می‌شود و از طریق [Ollama](https://ollama.com) در دسترس است
+ترجمه می‌کند. نه کلید API ابری لازم دارد و نه اعتبار بیرونی مصرف می‌کند.
+
+```bash
+ollama pull translategemma:4b
+py -3 -m pip install -r scripts/translation-requirements.txt
+py -3 scripts/translate_mentalchat16k_ollama.py \
+    --input translation/mentalchat16k_en_for_translation.jsonl \
+    --output translation/mentalchat16k_fa.jsonl \
+    --limit 100
+```
+
+- `--limit N` فقط N رکورد اول را ترجمه می‌کند؛ برای یک پایلوت کوتاه مناسب است.
+- `--model` (پیش‌فرض `translategemma:4b`) و `--url` (پیش‌فرض
+  `http://localhost:11434`) مدل و سرور Ollama را انتخاب می‌کنند.
+- اسکریپت به فایل خروجی اضافه می‌کند و یک کش SQLite نگه می‌دارد، پس اجرا را
+  می‌توان متوقف و بعد ادامه داد، بدون ترجمه‌ی دوباره‌ی یک متن.
+- **پوشش ترجمه جزئی است.** مدل ۴B محلی از مدل ابری کندتر و ضعیف‌تر است و اجرای
+  موجود در این مخزن فقط بخشی از ۱۶٬۰۰۵ رکورد را پوشش می‌دهد. تا وقتی خروجی از
+  `translation_qa.py` عبور نکند، دیتاست را «کامل ترجمه‌شده» معرفی نکنید.
+- هرگز `translation/*.jsonl` یا فایل‌های کش را commit نکنید؛ متن مکالمه‌های
+  دیتاست را دارند. `.gitignore` آن‌ها را می‌بندد.
+
 ## UI / رابط کاربری (پیشنهادی)
 
 پروژه **modular** است؛ برای اجرای آسان از UI مرورگر استفاده کنید:

@@ -329,6 +329,33 @@ Schema for `data/mentalchat16k_fa.jsonl` (one JSON object per line):
 
 A tiny smoke-test fixture lives at `tests/fixtures/mentalchat16k_fa.sample.jsonl`.
 
+### Local translation with Ollama (no API key)
+
+`scripts/translate_mentalchat16k_ollama.py` translates the exported JSONL with a
+model that runs on your own computer through [Ollama](https://ollama.com). It
+needs no cloud API key and spends no external credits.
+
+```bash
+ollama pull translategemma:4b
+py -3 -m pip install -r scripts/translation-requirements.txt
+py -3 scripts/translate_mentalchat16k_ollama.py \
+    --input translation/mentalchat16k_en_for_translation.jsonl \
+    --output translation/mentalchat16k_fa.jsonl \
+    --limit 100
+```
+
+- `--limit N` translates only the first N records, for a short pilot.
+- `--model` (default `translategemma:4b`) and `--url` (default
+  `http://localhost:11434`) select the Ollama model and server.
+- The script appends to the output file and keeps a SQLite cache, so a run can
+  stop and resume without translating the same text twice.
+- **Coverage is partial.** A 4B model on a local machine is slower and weaker
+  than a hosted model, and the run kept in this repository covers only part of
+  the 16,005 records. Do not call the dataset fully translated until the output
+  passes `translation_qa.py`.
+- Never commit `translation/*.jsonl` or the cache files: they contain
+  conversation text from the dataset. `.gitignore` blocks them.
+
 ## UI (recommended launcher)
 
 The project stays modular; use the browser UI to run stages without memorizing CLI flags:
