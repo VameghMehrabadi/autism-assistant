@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 
 
@@ -17,6 +18,63 @@ class Fact:
     category: str  # "A" .. "G"
     en: str
     fa: str
+
+
+class FactValidationError(ValueError):
+    """Raised when the fact inventory fails integrity validation."""
+
+
+def _is_arabic_script_char(ch: str) -> bool:
+    code = ord(ch)
+    return 0x0600 <= code <= 0x06FF
+
+
+def validate_facts(facts: list[Fact] | None = None) -> dict:
+    """Validate the fact inventory; raise :class:`FactValidationError` on any
+    structural problem. Returns a small summary dict otherwise.
+
+    Checks: known category, positive integer ids, unique ids, non-empty
+    bilingual texts, English text free of Arabic-script characters, and
+    Persian text being Arabic-script dominant (≥30% of letters).
+    """
+    facts = FACTS if facts is None else facts
+    errors: list[str] = []
+    seen_ids: set[int] = set()
+    per_category: Counter[str] = Counter()
+    for fact in facts:
+        if not isinstance(fact.id, int) or isinstance(fact.id, bool) or fact.id < 1:
+            errors.append(f"fact id {fact.id!r} is not a positive integer")
+        if fact.id in seen_ids:
+            errors.append(f"duplicate fact id {fact.id}")
+        seen_ids.add(fact.id)
+        if fact.category not in CATEGORIES:
+            errors.append(f"fact {fact.id}: unknown category {fact.category!r}")
+        else:
+            per_category[fact.category] += 1
+        if not isinstance(fact.en, str) or not fact.en.strip():
+            errors.append(f"fact {fact.id}: empty English text")
+        if not isinstance(fact.fa, str) or not fact.fa.strip():
+            errors.append(f"fact {fact.id}: empty Persian text")
+        if fact.en and any(_is_arabic_script_char(ch) for ch in fact.en):
+            errors.append(
+                f"fact {fact.id}: English text contains Arabic-script characters"
+            )
+        if fact.fa:
+            letters = [ch for ch in fact.fa if ch.isalpha()]
+            arabic = sum(1 for ch in letters if _is_arabic_script_char(ch))
+            if letters and arabic / len(letters) < 0.3:
+                errors.append(
+                    f"fact {fact.id}: Persian text is not Arabic-script dominant"
+                )
+    if errors:
+        preview = "; ".join(errors[:10])
+        more = f" (+{len(errors) - 10} more)" if len(errors) > 10 else ""
+        raise FactValidationError(f"{preview}{more}")
+    return {
+        "n_facts": len(facts),
+        "n_prototypes": 2 * len(facts),
+        "per_category": dict(per_category),
+    }
 
 
 # --- تعریف دسته‌ها / Category metadata ---
@@ -217,6 +275,10 @@ def get_prototypes(lang: str = "both") -> list[dict]:
 def category_titles_bilingual() -> dict[str, str]:
     return {k: f"{v['key']}. {v['title_en']} — {v['title_fa']}"
             for k, v in CATEGORIES.items()}
+
+
+# Fail fast on data corruption: validate the inventory on import (cheap, 44 items).
+_FACTS_SUMMARY: dict = validate_facts()
 
 
 if __name__ == "__main__":

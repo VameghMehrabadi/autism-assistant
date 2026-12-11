@@ -13,6 +13,8 @@ ROOT: Path = Path(__file__).resolve().parent
 DATA_DIR: Path = ROOT / "data"
 OUTPUT_DIR: Path = ROOT / "outputs"
 PROMPTS_DIR: Path = ROOT / "prompts"
+# JSON-line logs (privacy-preserving; no raw conversational content).
+LOG_DIR: Path = OUTPUT_DIR / "logs"
 
 
 def _resolve_cache_dir() -> Path:
@@ -28,7 +30,7 @@ def _resolve_cache_dir() -> Path:
 
 CACHE_DIR: Path = _resolve_cache_dir()
 
-for _p in (DATA_DIR, OUTPUT_DIR, CACHE_DIR, PROMPTS_DIR):
+for _p in (DATA_DIR, OUTPUT_DIR, CACHE_DIR, PROMPTS_DIR, LOG_DIR):
     _p.mkdir(parents=True, exist_ok=True)
 
 # --- دیتاست / Dataset ---
@@ -53,6 +55,11 @@ GENERIC_COUNSELOR_MARKERS: tuple[str, ...] = (
 # نسخه‌ی فارسی ترجمه‌شده‌ی MentalChat16K (JSONL یا CSV).
 # Persian translation of MentalChat16K (JSONL or CSV).
 PERSIAN_DATASET_PATH: Path = DATA_DIR / "mentalchat16k_fa.jsonl"
+# داده‌ی موک هرگز به‌صورت ضمنی به‌عنوان دیتاست واقعی بارگذاری نمی‌شود؛
+# تنها با پرچم صریح --allow-mock مجاز است (Issue #25).
+# Mock datasets are never loaded implicitly as real data; loading requires
+# the explicit --allow-mock opt-in (Issue #25).
+ALLOW_MOCK_DATASET: bool = False
 
 # --- مدل‌های امبدینگ / Embedding models ---
 # کلید کوتاه → شناسه‌ی Hugging Face + شیوه‌ی prefix (برای e5 ضروری است).
@@ -140,3 +147,64 @@ SCORES_PATH = OUTPUT_DIR / "scores.npy"
 GAP_REPORT_MD = OUTPUT_DIR / "gap_analysis.md"
 GAP_REPORT_JSON = OUTPUT_DIR / "gap_analysis.json"
 GAP_CHART_PATH = OUTPUT_DIR / "gap_distribution.png"
+
+# --- Phase 2: مهندسی داده / Data engineering ---
+# نسخه‌ی پیش‌پردازش؛ در گزارش‌ها و manifest ذخیره می‌شود تا اجراها قابل‌بازتولید باشند.
+# Preprocessing version stored in reports/manifests for reproducibility.
+PREPROCESS_VERSION: str = "2.0.0"
+# True: رکورد نامعتبر خطا می‌دهد؛ False: رکورد نامعتبر شفاف رد می‌شود (شمرده‌شده در گزارش).
+# True: invalid records raise; False (default): invalid records are skipped
+# transparently and counted in the load report.
+VALIDATION_STRICT: bool = False
+# حذف تکراری‌ها: "keep_first" (اولین نگه داشته می‌شود) یا "keep_all" (فقط شمارش).
+# Duplicate handling: "keep_first" removes later duplicates, "keep_all" only counts them.
+DEDUP_STRATEGY: str = "keep_first"
+# فیلتر زبان لیبل: "fa" | "en" | None (فقط شمارش، بدون حذف).
+# Language filter for label text: "fa" | "en" | None (None = count only).
+LANGUAGE_FILTER: str | None = None
+# استراتژی نمونه‌گیری: "first" (رفتار قبلی) یا "random" (با seed تکرارپذیر).
+# Sampling strategy: "first" (previous behavior) or "random" (seeded, reproducible).
+SAMPLING_STRATEGY: str = "first"
+SAMPLING_SEED: int = 42
+# Manifest جداسازی dev/eval برای جلوگیری از نشت داده بین توسعه و ارزیابی.
+# dev/eval split manifest guarding against train/evaluation data leakage.
+SPLIT_MANIFEST_PATH: Path = OUTPUT_DIR / "split_manifest.json"
+# حداکثر طول رشته‌ای که بدون fingerprint در لاگ JSON می‌نشیند.
+# Max inline string length in JSON logs; longer strings are fingerprinted.
+LOG_MAX_INLINE_LEN: int = 120
+# نوشتن لاگ ساختاریافته در LOG_DIR (بدون محتوای محاوره‌ای).
+# Structured JSON-line logging into LOG_DIR (never conversational content).
+LOG_JSON: bool = True
+LOG_LEVEL: str = "INFO"
+
+# --- Phase 3: موتور لیبل‌گذاری / Labeling engine ---
+# نسخه‌ی موتور لیبل‌گذاری؛ در نتایج و گزارش‌ها ذخیره می‌شود.
+# Labeling engine version recorded in results and reports.
+LABELER_VERSION: str = "3.0.0"
+
+# --- Phase 6b: ارائه‌دهنده‌ی Z.ai (GLM) / Z.ai (GLM) provider ---
+# OpenAI-compatible endpoint of the Z.ai platform; override with ZAI_BASE_URL.
+# Credentials come from the ZAI_API_KEY environment variable (never hardcoded).
+ZAI_API_BASE_URL: str = "https://api.z.ai/api/paas/v4"
+ZAI_MODEL: str = "glm-5.3-flash"
+# کش دیسکی امبدینگ‌ها (کلید = مدل + prefix + نقش + متن نرمال‌شده).
+# Disk cache for embeddings (key = model + prefix + role + normalized text).
+EMBED_CACHE_ENABLED: bool = True
+EMBED_CACHE_DIR: Path = CACHE_DIR / "embed_cache"
+# نوشتن امبدینگ‌های جدید به کش در تکه‌های این اندازه — پیشرفت پس از هر تکه
+# ماندگار می‌شود، پس قطع‌شدن حداکثر یک تکه را از دست می‌دهد.
+# Embedding cache writes are chunked: progress persists after every chunk,
+# so an interruption loses at most one chunk of computed embeddings.
+EMBED_CACHE_WRITE_CHUNK: int = 256
+# حداکثر توکن ورودی برای هر مدل؛ None = پیش‌فرض خود مدل (رفتار قبلی).
+# Per-model max input tokens; None = the model's own default (previous behavior).
+# bge-m3 pinned to 512 for the comparison matrix: comparable with e5-large's
+# window and ~16× faster on CPU than its native 8192-token window.
+EMBED_MAX_SEQ_TOKENS: dict[str, int | None] = {
+    "minilm": None,      # model default (128)
+    "bge-m3": 512,
+    "e5-large": None,    # model default (512)
+}
+# آستانه‌ی اختصاصی هر دسته (اختیاری). دسته‌ی غایب = LABEL_THRESHOLD.
+# Optional per-category threshold overrides; missing category = LABEL_THRESHOLD.
+CATEGORY_THRESHOLDS: dict[str, float] = {}

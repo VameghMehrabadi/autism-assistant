@@ -23,6 +23,12 @@ datasets/
 # Generated data & pipeline outputs (keep folder placeholders)
 data/*
 !data/.gitkeep
+!data/gold/
+data/gold/*
+!data/gold/README.md
+!data/gold/ANNOTATION_GUIDELINE.md
+!data/gold/gold_eval.schema.json
+!data/gold/gold_split_manifest.json
 outputs/*
 !outputs/.gitkeep
 *.npy

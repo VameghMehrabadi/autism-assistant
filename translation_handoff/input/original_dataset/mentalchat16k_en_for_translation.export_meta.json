@@ -1,0 +1,10 @@
+{
+  "export_file": "C:\\Users\\sina\\Desktop\\autism-assistant-main\\data\\mentalchat16k_en_for_translation.jsonl",
+  "total_source": 16084,
+  "exported": 16005,
+  "complete": false,
+  "empty_field_records": 0,
+  "duplicates_removed": 79,
+  "skipped_invalid": 0,
+  "completed_utc": "2026-11-05T17:58:58+00:00"
+}

@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -22,7 +23,7 @@ import pandas as pd
 import config
 from data_loader import load_samples
 from gap_analysis import run as run_gap_analysis
-from labeler import SemanticLabeler, format_labels, resolve_model
+from labeler import LABELER_VERSION, SemanticLabeler, format_labels, resolve_model
 
 
 def _reconfigure_stdio_utf8() -> None:
@@ -36,7 +37,7 @@ def _reconfigure_stdio_utf8() -> None:
 _reconfigure_stdio_utf8()
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Semantic labeling + gap analysis.")
     p.add_argument(
         "--limit",
@@ -83,7 +84,33 @@ def parse_args() -> argparse.Namespace:
         choices=["patient", "all"],
         help="patient = فقط شرح مراجع؛ all = instruction+input+output",
     )
-    return p.parse_args()
+    p.add_argument(
+        "--sampling",
+        type=str,
+        default=None,
+        choices=["first", "random"],
+        help="نمونه‌گیری: first (پیش‌فرض) یا random (با seed تکرارپذیر)",
+    )
+    p.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="seed نمونه‌گیری تصادفی (پیش‌فرض: config.SAMPLING_SEED)",
+    )
+    p.add_argument(
+        "--split",
+        type=str,
+        default=None,
+        choices=["dev", "eval"],
+        help="فیلتر بر اساس manifest جداسازی dev/eval (جلوگیری از نشت داده)",
+    )
+    p.add_argument(
+        "--allow-mock",
+        action="store_true",
+        help="صریحاً اجازه بده دیتاست موک/تست بارگذاری شود (هرگز برای "
+             "تحلیل واقعی استفاده نشود؛ خروجی dataset_kind=mock علامت می‌خورد)",
+    )
+    return p.parse_args(argv)
 
 
 def run_pipeline(
@@ -95,14 +122,17 @@ def run_pipeline(
     output_dir: str | Path | None = None,
     run_meta: dict | None = None,
     text_mode: str | None = None,
+    sampling: str | None = None,
+    seed: int | None = None,
+    split: str | None = None,
+    allow_mock: bool | None = None,
 ) -> dict:
     """اجرای یک پیکربندی کامل؛ گزارش gap analysis را برمی‌گرداند."""
     if limit is None:
         limit = config.SAMPLE_LIMIT
     if limit is not None and limit <= 0:
         limit = None
-    if text_mode:
-        config.LABEL_TEXT_MODE = text_mode
+    effective_mode = (text_mode or config.LABEL_TEXT_MODE).lower().strip()
 
     out_dir = Path(output_dir) if output_dir else config.OUTPUT_DIR
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -119,12 +149,28 @@ def run_pipeline(
         "dataset": dataset,
         "dataset_path": str(dataset_path) if dataset_path else None,
         "limit": limit,
-        "label_text_mode": config.LABEL_TEXT_MODE,
+        "label_text_mode": effective_mode,
+        "labeler_version": LABELER_VERSION,
+        "sampling": sampling or config.SAMPLING_STRATEGY,
+        "seed": seed if seed is not None else config.SAMPLING_SEED,
+        "split": split,
+        "threshold": config.LABEL_THRESHOLD,
+        "preprocess_version": config.PREPROCESS_VERSION,
         **(run_meta or {}),
     }
 
-    # 1) بارگذاری داده
-    samples = load_samples(limit=limit, dataset=dataset, path=dataset_path)
+    # 1) بارگذاری داده (حالت متن به‌صورت صریح پاس داده می‌شود — بدون جهش глобال)
+    samples, load_report = load_samples(
+        limit=limit,
+        dataset=dataset,
+        path=dataset_path,
+        text_mode=effective_mode,
+        sampling=sampling,
+        seed=seed,
+        split=split,
+        allow_mock=allow_mock,
+        return_report=True,
+    )
     if not samples:
         raise RuntimeError("No samples loaded.")
 
@@ -132,9 +178,21 @@ def run_pipeline(
 
     # 2) لیبل‌گذاری معنایی
     labeler = SemanticLabeler(model_key=model_key, fact_lang=fact_lang)
+    # Alignment metadata (Phase 4): the effective per-model text window and a
+    # content fingerprint of the exact labeled inputs — recorded so
+    # comparisons can verify equivalent inputs across runs.
+    meta["text_window"] = labeler.max_seq_tokens  # None = the model's own default
+    meta["dataset_fingerprint"] = hashlib.sha256(
+        "\u241f".join(texts).encode("utf-8")
+    ).hexdigest()[:16]
+    meta["dataset_total"] = load_report.dataset_total
+    meta["dataset_kind"] = load_report.dataset_kind  # real | mock | fixture
+    meta["eligible_for_production_comparison"] = (
+        load_report.dataset_kind == "real"
+    )
     embs = labeler.embed_samples(texts)
-    scores = labeler.score_samples(embs)
-    results = labeler.assign_labels(scores)
+    scores, prototype_indices = labeler.score_samples(embs, return_matches=True)
+    results = labeler.assign_labels(scores, prototype_indices=prototype_indices)
 
     # 3) ذخیره‌ی خروجی
     rows = []
@@ -146,6 +204,12 @@ def run_pipeline(
             "top_score": r["top_score"],
             "labels": format_labels(r["labels"]),
             "confident": r["confident"],
+            "decision": r.get("decision", ""),
+            "margin": r.get("margin"),
+            "matched_fact_ids": ";".join(
+                f"{m['fact_id']}:{m['lang']}"
+                for m in r.get("matched_prototypes", [])
+            ),
             **{f"score_{k}": r["score_vector"][k] for k in r["score_vector"]},
         })
     df = pd.DataFrame(rows)
@@ -196,6 +260,10 @@ def main() -> int:
             dataset_path=args.dataset_path,
             output_dir=args.out,
             text_mode=args.text_mode,
+            sampling=args.sampling,
+            seed=args.seed,
+            split=args.split,
+            allow_mock=args.allow_mock,
         )
     except FileNotFoundError as e:
         print(f"[main] ERROR: {e}", file=sys.stderr)
