@@ -338,22 +338,28 @@ needs no cloud API key and spends no external credits.
 ```bash
 ollama pull translategemma:4b
 py -3 -m pip install -r scripts/translation-requirements.txt
-py -3 scripts/translate_mentalchat16k_ollama.py \
-    --input translation/mentalchat16k_en_for_translation.jsonl \
-    --output translation/mentalchat16k_fa.jsonl \
-    --limit 100
+py -3 scripts/translate_mentalchat16k_ollama.py --limit 100
 ```
 
-- `--limit N` translates only the first N records, for a short pilot.
+- Defaults match the rest of the project: `--input data/mentalchat16k_en_for_translation.jsonl`
+  (the export path of `export_for_translation.py`) and `--output data/mentalchat16k_fa.jsonl`.
+  Git already ignores `data/`.
+- `--limit N` translates only the first N records, for a short pilot
+  (`0` = all).
 - `--model` (default `translategemma:4b`) and `--url` (default
   `http://localhost:11434`) select the Ollama model and server.
-- The script appends to the output file and keeps a SQLite cache, so a run can
-  stop and resume without translating the same text twice.
+- The cache key covers the source text, the model and the prompt version, so a
+  translation made by another model or an older prompt is never reused. An old
+  cache file is kept as `translations_legacy_v1` and a new cache starts.
+- The script appends to the output file and skips records already written, so a
+  run can stop and resume. Records without `idx` resume by input line and get an
+  extra `_line` field in the output.
+- `--limit` accepts 0 or more; `--retries` and `--timeout` must be 1 or more.
 - **Coverage is partial.** A 4B model on a local machine is slower and weaker
   than a hosted model, and the run kept in this repository covers only part of
   the 16,005 records. Do not call the dataset fully translated until the output
   passes `translation_qa.py`.
-- Never commit `translation/*.jsonl` or the cache files: they contain
+- Never commit the JSONL output or the `.cache.sqlite3` file: they contain
   conversation text from the dataset. `.gitignore` blocks them.
 
 ## UI (recommended launcher)

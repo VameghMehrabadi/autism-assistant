@@ -5,8 +5,8 @@ Translate MentalChat16K JSONL to Persian with a local Ollama model.
 Run this on the same computer where Ollama is running.
 """
 import argparse
+import hashlib
 import json
-import os
 import sqlite3
 import sys
 import time
@@ -26,7 +26,91 @@ Rules:
 - Output ONLY the Persian translation. No preface or commentary.
 """
 
+# Bump this whenever SYSTEM_PROMPT or the request payload changes. Old cache
+# entries then stop matching, so a different instruction never reuses them.
+PROMPT_VERSION = "1"
+
 TEXT_FIELDS = ("text", "instruction", "input", "output")
+CACHE_TABLE = "translations"
+
+# Same locations the rest of the project uses (see export_for_translation.py).
+DEFAULT_INPUT = "data/mentalchat16k_en_for_translation.jsonl"
+DEFAULT_OUTPUT = "data/mentalchat16k_fa.jsonl"
+
+
+def cache_key(source, model, prompt_version=None):
+    """Key a cached translation by prompt version, model, and source text."""
+    version = PROMPT_VERSION if prompt_version is None else prompt_version
+    digest = hashlib.sha256()
+    for part in (version, model, source):
+        digest.update(part.encode("utf-8"))
+        digest.update(b"\x00")
+    return digest.hexdigest()
+
+
+def open_cache(db_path):
+    """Open the SQLite cache, replacing a pre-v2 schema without losing the run.
+
+    Older builds keyed entries on the source text alone, so a new model reused
+    a translation made by another model. That table is renamed instead of
+    dropped: the file stays readable, and the run starts a clean cache.
+    """
+    db = sqlite3.connect(str(db_path))
+    columns = [row[1] for row in db.execute(f"PRAGMA table_info({CACHE_TABLE})").fetchall()]
+    if columns and "cache_key" not in columns:
+        db.execute(f"ALTER TABLE {CACHE_TABLE} RENAME TO {CACHE_TABLE}_legacy_v1")
+        db.commit()
+        print(f"Old cache format found: kept as {CACHE_TABLE}_legacy_v1, "
+              "started a new cache", file=sys.stderr)
+    db.execute(
+        f"CREATE TABLE IF NOT EXISTS {CACHE_TABLE} ("
+        "cache_key TEXT PRIMARY KEY, "
+        "source TEXT NOT NULL, "
+        "model TEXT NOT NULL, "
+        "prompt_version TEXT NOT NULL, "
+        "target TEXT NOT NULL)"
+    )
+    db.commit()
+    return db
+
+
+def record_id(row, line_no):
+    """Identify a record the same way when writing and when resuming.
+
+    Records that carry ``idx`` use it. Records without ``idx`` use their
+    1-based input line number, which the writer stores as ``_line``.
+    """
+    idx = row.get("idx")
+    if idx is not None:
+        return f"idx:{idx}"
+    if line_no is None:
+        return None
+    return f"line:{line_no}"
+
+
+def completed_ids(out_path):
+    """Read the ids already present in the output file.
+
+    A malformed or half-written line is skipped; it must not stop the run.
+    """
+    done = set()
+    if not out_path.exists():
+        return done
+    with out_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(row, dict):
+                continue
+            rid = record_id(row, row.get("_line"))
+            if rid is not None:
+                done.add(rid)
+    return done
 
 
 def translate(session, base_url, model, source, timeout, retries):
@@ -64,18 +148,38 @@ def translate(session, base_url, model, source, timeout, retries):
     raise RuntimeError(f"Translation failed after {retries} attempts: {last_error}")
 
 
-def main():
+def _int_at_least(minimum, label, extra=""):
+    def parse(text):
+        try:
+            value = int(text)
+        except (TypeError, ValueError):
+            raise argparse.ArgumentTypeError(
+                f"{label} must be a whole number, got {text!r}")
+        if value < minimum:
+            raise argparse.ArgumentTypeError(
+                f"{label} must be {minimum} or more{extra}, got {value}")
+        return value
+    return parse
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser(description="Translate MentalChat16K JSONL to Persian via Ollama")
-    ap.add_argument("--input", default="mentalchat16k_en_for_translation.jsonl")
-    ap.add_argument("--output", default="mentalchat16k_fa.jsonl")
+    ap.add_argument("--input", default=DEFAULT_INPUT,
+                    help=f"Exported English JSONL (default: {DEFAULT_INPUT})")
+    ap.add_argument("--output", default=DEFAULT_OUTPUT,
+                    help=f"Persian JSONL to append to (default: {DEFAULT_OUTPUT})")
     ap.add_argument("--model", default="translategemma:4b",
                     help="Use the exact model tag shown by `ollama list`")
     ap.add_argument("--url", default="http://localhost:11434")
-    ap.add_argument("--timeout", type=int, default=600)
-    ap.add_argument("--retries", type=int, default=5)
-    ap.add_argument("--limit", type=int, default=0,
+    ap.add_argument("--timeout", type=_int_at_least(1, "--timeout", " seconds"),
+                    default=600,
+                    help="Seconds to wait for one request (default: 600)")
+    ap.add_argument("--retries", type=_int_at_least(1, "--retries"), default=5,
+                    help="Attempts per text before the run stops (default: 5)")
+    ap.add_argument("--limit", type=_int_at_least(0, "--limit", " (0 = all records)"),
+                    default=0,
                     help="Translate only the first N records (0 = all); useful for a pilot")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     src = Path(args.input)
     out = Path(args.output)
@@ -84,54 +188,55 @@ def main():
 
     # SQLite cache avoids translating repeated strings again and supports resume.
     db_path = Path(str(out) + ".cache.sqlite3")
-    db = sqlite3.connect(db_path)
-    db.execute("CREATE TABLE IF NOT EXISTS translations (source TEXT PRIMARY KEY, target TEXT NOT NULL)")
-    db.commit()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    db = open_cache(db_path)
 
     session = requests.Session()
-    done = set()
-    if out.exists():
-        with out.open("r", encoding="utf-8") as f:
-            for line in f:
-                try:
-                    done.add(json.loads(line)["idx"])
-                except Exception:
-                    # Ignore a malformed final line; the output is still append-only.
-                    continue
+    done = completed_ids(out)
 
     total = sum(1 for _ in src.open("r", encoding="utf-8"))
     target_total = min(total, args.limit) if args.limit else total
     print(f"Records: {total}; this run targets: {target_total}")
-    print(f"Model: {args.model} | Ollama: {args.url}")
+    print(f"Model: {args.model} | Ollama: {args.url} | prompt v{PROMPT_VERSION}")
     print("Fields translated: text, instruction, input, output")
 
     written = 0
+    cache_hits = 0
     with src.open("r", encoding="utf-8") as fin, out.open("a", encoding="utf-8") as fout:
         for line_no, line in enumerate(fin, start=1):
             if args.limit and line_no > args.limit:
                 break
+            if not line.strip():
+                continue
             row = json.loads(line)
-            idx = row.get("idx", line_no - 1)
-            if idx in done:
+            rid = record_id(row, line_no)
+            if rid in done:
                 continue
 
             translated = dict(row)
+            if row.get("idx") is None:
+                # Stable fallback id for resume, tied to the input line number.
+                translated["_line"] = line_no
             for field in TEXT_FIELDS:
                 value = row.get(field)
                 if not isinstance(value, str):
                     continue
+                key = cache_key(value, args.model)
                 cached = db.execute(
-                    "SELECT target FROM translations WHERE source = ?", (value,)
+                    f"SELECT target FROM {CACHE_TABLE} WHERE cache_key = ?", (key,)
                 ).fetchone()
                 if cached:
+                    cache_hits += 1
                     translated[field] = cached[0]
                 else:
-                    print(f"  idx={idx}: translating {field} ({len(value)} chars)")
+                    print(f"  {rid}: translating {field} ({len(value)} chars)")
                     target = translate(session, args.url, args.model, value,
                                        args.timeout, args.retries)
                     db.execute(
-                        "INSERT OR REPLACE INTO translations(source, target) VALUES (?, ?)",
-                        (value, target),
+                        f"INSERT OR REPLACE INTO {CACHE_TABLE}"
+                        "(cache_key, source, model, prompt_version, target)"
+                        " VALUES (?, ?, ?, ?, ?)",
+                        (key, value, args.model, PROMPT_VERSION, target),
                     )
                     db.commit()
                     translated[field] = target
@@ -143,7 +248,7 @@ def main():
                 print(f"Progress: {len(done) + written}/{target_total} records written")
 
     db.close()
-    print(f"Finished this run. New records: {written}")
+    print(f"Finished this run. New records: {written}; cache hits: {cache_hits}")
     print(f"Output: {out.resolve()}")
     print("Check the output before using it for research or model training.")
 
