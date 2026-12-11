@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import streamlit as st
 
+from data_validation import DataValidationError
 from ui_lib.caching import get_labeler, get_samples
 from ui_lib.display import render_label_result
 from ui_lib.widgets import (
+    MOCK_DATA_LABEL,
     render_dataset_selector,
     render_fact_lang_selector,
     render_limit_input,
@@ -15,6 +17,10 @@ from ui_lib.widgets import (
 st.set_page_config(page_title="Quick Label", layout="wide")
 st.title("Quick Label")
 st.caption("Score one utterance against autism fact categories.")
+st.caption(
+    "⚠️ Research use only — cosine-similarity overlap, not diagnosis, "
+    "clinical confidence, or probability."
+)
 
 with st.sidebar:
     st.header("Settings")
@@ -39,6 +45,11 @@ if use_samples:
     except FileNotFoundError as e:
         st.warning(str(e))
         samples = []
+    except DataValidationError as e:
+        # Issue #25: mock datasets are refused by the loader — show the
+        # unmistakable mock label instead of a generic failure.
+        st.error(f"{MOCK_DATA_LABEL}\n\n{e}")
+        samples = []
     except Exception as e:
         st.error(f"Dataset load failed: {e}")
         samples = []
@@ -59,8 +70,8 @@ if st.button("Analyze", type="primary"):
     else:
         with st.spinner("Embedding & scoring…"):
             emb = labeler.embed_samples([text])
-            scores = labeler.score_samples(emb)
-            result = labeler.assign_labels(scores)[0]
+            scores, matches = labeler.score_samples(emb, return_matches=True)
+            result = labeler.assign_labels(scores, prototype_indices=matches)[0]
         render_label_result(result)
         if sample_meta is not None:
             with st.expander("Sample metadata"):

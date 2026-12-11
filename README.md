@@ -16,7 +16,7 @@
 4. `gap_analysis.py` — توزیع دسته‌ها، آمار امتیاز، دسته‌های قوی/ضعیف و نمودار.
 5. `main.py` — اجرای تک‌پیکربندی.
 6. `compare_runs.py` — مقایسه‌ی ۵ پیکربندی.
-7. `export_for_translation.py` + `translate_dataset.py` + `prompts/semantic_persian_translation.txt` — خروجی و ترجمه‌ی GPT-4+.
+7. `export_for_translation.py` + `translate_mentalchat16k_ollama.py` — خروجی و ترجمه‌ی محلی با Ollama (پوشش جزئی).
 
 ## مدل‌های امبدینگ
 
@@ -36,7 +36,7 @@
 | 4 | فارسی | فارسی | bge-m3 |
 | 5 | فارسی | فارسی | multilingual-e5-large |
 
-> اجرا‌های ۱-۳ روی دیتاست انگلیسی MentalChat16K و اجرا‌های ۴-۵ روی نسخه‌ی ترجمه‌شده‌ی فارسی (با GPT-4+) انجام می‌شوند.
+> اجرا‌های ۱-۳ روی دیتاست انگلیسی MentalChat16K و اجرا‌های ۴-۵ روی نسخه‌ی ترجمه‌شده‌ی فارسی (محلی، پوشش جزئی) انجام می‌شوند.
 
 ## Install / نصب
 
