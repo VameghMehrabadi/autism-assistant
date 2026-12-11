@@ -65,3 +65,12 @@ secrets.json
 
 # Tool artifacts / local services
 .freebuff/
+
+# Generated translation data & caches (derived dataset text -- never commit)
+translation/*.jsonl
+translation/*.sqlite3
+translation/*.log
+*.cache.sqlite3
+
+# Backup of a repaired output file
+*.corrupt-*.bak

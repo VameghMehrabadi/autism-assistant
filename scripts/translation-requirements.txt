@@ -1,0 +1,3 @@
+# Dependencies for scripts/translate_mentalchat16k_ollama.py
+# The translator talks to a local Ollama server and needs no API key.
+requests>=2.31.0
