@@ -7,6 +7,7 @@ Run this on the same computer where Ollama is running.
 import argparse
 import hashlib
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -32,6 +33,11 @@ PROMPT_VERSION = "1"
 
 TEXT_FIELDS = ("text", "instruction", "input", "output")
 CACHE_TABLE = "translations"
+
+# Resume metadata is namespaced so a source record that already has its own
+# `_line` (or any other field) is never overwritten.
+META_KEY = "__ollama_translator_meta__"
+META_TAG = "ollama-translator/1"
 
 # Same locations the rest of the project uses (see export_for_translation.py).
 DEFAULT_INPUT = "data/mentalchat16k_en_for_translation.jsonl"
@@ -74,15 +80,50 @@ def open_cache(db_path):
     return db
 
 
-def record_id(row, line_no):
+def _free_meta_key(row):
+    """Pick a metadata key the source row does not already use."""
+    name = META_KEY
+    suffix = 1
+    while name in row:
+        suffix += 1
+        name = f"{META_KEY}_{suffix}"
+    return name
+
+
+def attach_line_meta(row, line_no):
+    """Store the 1-based input line without touching any original field."""
+    row[_free_meta_key(row)] = {"tag": META_TAG, "input_line": line_no}
+    return row
+
+
+def extract_input_line(row):
+    """Read our input-line metadata back, ignoring unrelated source data.
+
+    Only keys that start with META_KEY and hold our exact tag count. If a
+    source row brought its own copy, the last one written (ours) wins.
+    """
+    found = None
+    for key, value in row.items():
+        if not isinstance(key, str) or not key.startswith(META_KEY):
+            continue
+        if isinstance(value, dict) and value.get("tag") == META_TAG:
+            line = value.get("input_line")
+            if isinstance(line, int) and not isinstance(line, bool) and line > 0:
+                found = line
+    return found
+
+
+def record_id(row, line_no=None):
     """Identify a record the same way when writing and when resuming.
 
     Records that carry ``idx`` use it. Records without ``idx`` use their
-    1-based input line number, which the writer stores as ``_line``.
+    1-based input line number, stored as namespaced metadata in the output.
     """
     idx = row.get("idx")
     if idx is not None:
         return f"idx:{idx}"
+    if line_no is None:
+        line_no = extract_input_line(row)
     if line_no is None:
         return None
     return f"line:{line_no}"
@@ -91,7 +132,8 @@ def record_id(row, line_no):
 def completed_ids(out_path):
     """Read the ids already present in the output file.
 
-    A malformed or half-written line is skipped; it must not stop the run.
+    A malformed, incomplete, or non-object line is skipped; it must not stop
+    the run.
     """
     done = set()
     if not out_path.exists():
@@ -107,7 +149,7 @@ def completed_ids(out_path):
                 continue
             if not isinstance(row, dict):
                 continue
-            rid = record_id(row, row.get("_line"))
+            rid = record_id(row)
             if rid is not None:
                 done.add(rid)
     return done
@@ -200,9 +242,19 @@ def main(argv=None):
     print(f"Model: {args.model} | Ollama: {args.url} | prompt v{PROMPT_VERSION}")
     print("Fields translated: text, instruction, input, output")
 
+    # A run killed mid-write can leave a line without its newline. Start a new
+    # line, so the next record is not glued to the broken one.
+    needs_newline = False
+    if out.exists() and out.stat().st_size:
+        with out.open("rb") as prev:
+            prev.seek(-1, os.SEEK_END)
+            needs_newline = prev.read(1) != b"\n"
+
     written = 0
     cache_hits = 0
     with src.open("r", encoding="utf-8") as fin, out.open("a", encoding="utf-8") as fout:
+        if needs_newline:
+            fout.write("\n")
         for line_no, line in enumerate(fin, start=1):
             if args.limit and line_no > args.limit:
                 break
@@ -216,7 +268,7 @@ def main(argv=None):
             translated = dict(row)
             if row.get("idx") is None:
                 # Stable fallback id for resume, tied to the input line number.
-                translated["_line"] = line_no
+                attach_line_meta(translated, line_no)
             for field in TEXT_FIELDS:
                 value = row.get(field)
                 if not isinstance(value, str):

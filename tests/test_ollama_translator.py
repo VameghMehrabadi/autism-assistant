@@ -128,8 +128,9 @@ def test_record_without_idx_is_not_translated_again(tmp_path, monkeypatch):
     fake = FakeTranslator()
 
     _run(monkeypatch, fake, src, out)
-    assert len(_lines(out)) == 1
-    assert _lines(out)[0]["_line"] == 1
+    rows = _lines(out)
+    assert len(rows) == 1
+    assert rows[0][ott.META_KEY]["input_line"] == 1
 
     _run(monkeypatch, fake, src, out)
     assert len(fake.calls) == 1, "a record without idx must resume by input line"
@@ -157,6 +158,64 @@ def test_new_record_is_processed_on_next_run(tmp_path, monkeypatch):
     assert len(fake.calls) == 3
     assert len(_lines(out)) == 3
     assert _lines(out)[-1]["text"] == "[model-a] third"
+
+
+def test_existing_line_field_survives_and_resume_still_works(tmp_path, monkeypatch):
+    src = _write_src(tmp_path / "en.jsonl", [{"text": "keep me", "_line": "source value"}])
+    out = tmp_path / "fa.jsonl"
+    fake = FakeTranslator()
+
+    _run(monkeypatch, fake, src, out)
+    first = _lines(out)[0]
+    assert first["_line"] == "source value", "an original _line must not be overwritten"
+    assert first["text"] == "[model-a] keep me"
+    meta = first[ott.META_KEY]
+    assert meta["tag"] == ott.META_TAG and meta["input_line"] == 1
+
+    _run(monkeypatch, fake, src, out)
+    assert len(fake.calls) == 1, "resume must still work for records without idx"
+    assert len(_lines(out)) == 1
+
+
+def test_metadata_key_collision_uses_a_free_name(tmp_path, monkeypatch):
+    src = _write_src(tmp_path / "en.jsonl", [{
+        "text": "collision",
+        ott.META_KEY: {"tag": "someone-elses-data", "input_line": 99},
+    }])
+    out = tmp_path / "fa.jsonl"
+    fake = FakeTranslator()
+
+    _run(monkeypatch, fake, src, out)
+    row = _lines(out)[0]
+    assert row[ott.META_KEY] == {"tag": "someone-elses-data", "input_line": 99}
+    ours = row[ott.META_KEY + "_2"]
+    assert ours["tag"] == ott.META_TAG and ours["input_line"] == 1
+
+    _run(monkeypatch, fake, src, out)
+    assert len(fake.calls) == 1
+    assert len(_lines(out)) == 1
+
+
+def test_non_object_or_truncated_output_lines_are_ignored(tmp_path, monkeypatch):
+    src = _write_src(tmp_path / "en.jsonl", [
+        {"text": "first"},
+        {"text": "second"},
+        {"text": "third"},
+    ])
+    out = tmp_path / "fa.jsonl"
+    fake = FakeTranslator()
+
+    with out.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"idx": 0, "text": "ignored anyway"}) + "\n")
+        fh.write("[1, 2, 3]\n")                       # valid JSON, not an object
+        fh.write('{"text": "unfinished')              # truncated, no newline
+
+    _run(monkeypatch, fake, src, out)
+
+    assert len(fake.calls) == 3
+    translated = [row["text"] for row in _valid_lines(out)
+                  if isinstance(row, dict) and str(row.get("text", "")).startswith("[model-a]")]
+    assert translated == ["[model-a] first", "[model-a] second", "[model-a] third"]
 
 
 def test_malformed_output_line_does_not_stop_resume(tmp_path, monkeypatch):

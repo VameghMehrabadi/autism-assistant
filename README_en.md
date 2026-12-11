@@ -352,8 +352,10 @@ py -3 scripts/translate_mentalchat16k_ollama.py --limit 100
   translation made by another model or an older prompt is never reused. An old
   cache file is kept as `translations_legacy_v1` and a new cache starts.
 - The script appends to the output file and skips records already written, so a
-  run can stop and resume. Records without `idx` resume by input line and get an
-  extra `_line` field in the output.
+  run can stop and resume. Records without `idx` resume by input line. The line
+  number goes into a namespaced `__ollama_translator_meta__` object, so no
+  original field is changed; if the source already uses that name, a free name
+  such as `__ollama_translator_meta___2` is used instead.
 - `--limit` accepts 0 or more; `--retries` and `--timeout` must be 1 or more.
 - **Coverage is partial.** A 4B model on a local machine is slower and weaker
   than a hosted model, and the run kept in this repository covers only part of
